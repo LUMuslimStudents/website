@@ -83,6 +83,7 @@ const Index = () => {
         <UpcomingEvents />
         <WhyJoin />
         <Pillars />
+        <Sponsors />
         <Resources />
         {/* <Gallery /> */}
         <Testimonials />
