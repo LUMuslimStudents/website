@@ -32,7 +32,6 @@ import { useNavigate, useParams } from "react-router-dom";
 import { AuroraBackground } from "@/components/AuroraBackground";
 import { toEventRoute, toEventSlug, toTermSlug } from "@/lib/utils";
 
-const REGISTERED_EVENTS_PERSIST_KEY = "registered_event_ids";
 
 // Posters always render inside a uniform square frame (1:1). Non-square
 // posters (e.g. Instagram's new 4:5) are shown fully — not cropped — over a
@@ -248,7 +247,7 @@ type ExpandedEvent = events_info & {
   form_fields?: EventFormField[];
   is_registered?: boolean;
   is_pending_payment?: boolean;
-  pending_registration_id?: string | null;
+  pending_checkout_id?: string | null;
 };
 
 /**
@@ -425,18 +424,6 @@ const Events = () => {
   const [activePoster, setActivePoster] = useState(0);
   const posterApiRef = useRef<CarouselApi | null>(null);
   const [isContentReady, setIsContentReady] = useState(false);
-  const [persistedRegisteredEventIds, setPersistedRegisteredEventIds] = useState<number[]>(() => {
-    try {
-      const raw = localStorage.getItem(REGISTERED_EVENTS_PERSIST_KEY);
-      if (!raw) {
-        return [];
-      }
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter((value) => Number.isInteger(value)) : [];
-    } catch {
-      return [];
-    }
-  });
   const [cardPosition, setCardPosition] = useState<{
     top: number;
     left: number;
@@ -459,44 +446,16 @@ const Events = () => {
   const { user } = useAuth();
   const isSignedIn = Boolean(user);
   const [isPaidMember, setIsPaidMember] = useState(false);
-  const [isResumingPayment, setIsResumingPayment] = useState(false);
 
-  // Resume an abandoned payment: re-creates a Stripe Checkout Session for the
-  // existing draft row (create-checkout reuses the row) and redirects.
-  const resumeEventPayment = useCallback(async (event: ExpandedEvent) => {
-    const registrationId = event.pending_registration_id;
-    if (!registrationId) {
-      toast.error("Could not find your pending registration. Please refresh the page and try again.");
+  // Resume an abandoned paid checkout via the staging row — no registration
+  // or transaction row exists yet, so just reopen the payment page.
+  const openPendingEventPayment = useCallback((event: ExpandedEvent) => {
+    if (!event.pending_checkout_id) {
+      toast.error("Could not find your pending payment. Please refresh the page and try again.");
       return;
     }
-    setIsResumingPayment(true);
-    try {
-      const { url } = await apiRequest(`/events/${event.id}/checkout`, "POST", {
-        registration_id: registrationId,
-      });
-      window.location.assign(url);
-    } catch (error: any) {
-      // The user may already be paid (webhook lag reconciled server-side) —
-      // flip the card to "Registered!" instead of showing an error.
-      if (error?.message === "Registration is already paid") {
-        const markPaid = (e: ExpandedEvent): ExpandedEvent => ({
-          ...e,
-          is_registered: true,
-          is_pending_payment: false,
-          pending_registration_id: null,
-        });
-        setEvents((prev) => prev.map((e) => (e.id === event.id ? markPaid(e) : e)));
-        setExpandedEvent((prev) => (prev && prev.id === event.id ? markPaid(prev) : prev));
-        const cached = eventCacheRef.current.get(event.id);
-        if (cached) eventCacheRef.current.set(event.id, markPaid(cached));
-        toast.success("Payment confirmed — you're registered!");
-        setIsResumingPayment(false);
-        return;
-      }
-      toast.error(error?.message || "Could not open the payment page. Please try again.");
-      setIsResumingPayment(false);
-    }
-  }, []);
+    navigate(`/events/${event.id}/payment?checkout_id=${encodeURIComponent(event.pending_checkout_id)}`);
+  }, [navigate]);
 
   useEffect(() => {
     if (!user) {
@@ -516,25 +475,10 @@ const Events = () => {
     };
   }, [user?.id]);
 
-  const isPersistedRegistered = (eventId: number) => persistedRegisteredEventIds.includes(eventId);
-
-  const resolveIsRegistered = (event: ExpandedEvent) => {
-    if (isSignedIn) {
-      return Boolean(event.is_registered);
-    }
-    return Boolean(event.is_registered) || isPersistedRegistered(event.id);
-  };
-
-  const markPersistedRegistered = (eventId: number) => {
-    setPersistedRegisteredEventIds((prev) => {
-      if (prev.includes(eventId)) {
-        return prev;
-      }
-      const next = [...prev, eventId];
-      localStorage.setItem(REGISTERED_EVENTS_PERSIST_KEY, JSON.stringify(next));
-      return next;
-    });
-  };
+  // Registration state comes from the server only (anonymous guests have a
+  // persisted auth session, so the DB row is the source of truth). Keeping a
+  // localStorage copy caused deleted registrations to still appear registered.
+  const resolveIsRegistered = (event: ExpandedEvent) => Boolean(event.is_registered);
 
   const handleFooterSubmitChange = useCallback((submit: (() => void) | null) => {
     registrationSubmitRef.current = submit;
@@ -655,20 +599,20 @@ const Events = () => {
   };
 
   const renderRegistrationButtonLabel = (event: ExpandedEvent) => {
-    if (event.is_pending_payment) {
-      return (
-        <span className="inline-flex items-center gap-2">
-          <CreditCard className="h-4 w-4" />
-          {isResumingPayment ? "Opening payment…" : "Complete payment"}
-        </span>
-      );
-    }
-
     if (event.is_registered) {
       return (
         <span className="inline-flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4" />
           Registered!
+        </span>
+      );
+    }
+
+    if (event.is_pending_payment) {
+      return (
+        <span className="inline-flex items-center gap-2">
+          <CreditCard className="h-4 w-4" />
+          Complete payment
         </span>
       );
     }
@@ -1011,11 +955,11 @@ const Events = () => {
                             : isRegistrationClosed(event)
                               ? "border-border text-muted-foreground bg-muted/50 hover:bg-muted/50 opacity-80"
                               : ""}
-                        disabled={Boolean(event.is_registered || (isRegistrationClosed(event) && !event.is_pending_payment) || isResumingPayment)}
+                        disabled={Boolean(event.is_registered || (isRegistrationClosed(event) && !event.is_pending_payment))}
                         onClick={(e) => {
                           if (event.is_pending_payment) {
                             e.stopPropagation();
-                            resumeEventPayment(event);
+                            openPendingEventPayment(event);
                           }
                         }}
                       >
@@ -1059,7 +1003,6 @@ const Events = () => {
                 disabled={
                   registrationFooterState.isAlreadyRegistered ||
                   registrationFooterState.isSubmittingRegistration ||
-                  (registrationFooterState.isPendingPayment && registrationFooterState.isResumingPayment) ||
                   (isRegistrationClosed(expandedEvent) && !registrationFooterState.isPendingPayment) ||
                   !registrationFooterState.isFormReady
                 }
@@ -1085,7 +1028,7 @@ const Events = () => {
                 ) : registrationFooterState.isPendingPayment ? (
                   <span className="inline-flex items-center gap-2">
                     <CreditCard className="h-4 w-4" />
-                    {registrationFooterState.isResumingPayment ? "Opening payment…" : "Complete payment"}
+                    Complete payment
                   </span>
                 ) : isRegistrationClosed(expandedEvent) ? (
                   <span className="inline-flex items-center gap-2">
@@ -1227,7 +1170,7 @@ const Events = () => {
                     ...event,
                     is_registered: false,
                     is_pending_payment: false,
-                    pending_registration_id: null,
+                    pending_checkout_id: null,
                   });
                   setEvents((prev) => prev.map((event) => (
                     event.id === eventId ? reset(event) : event
@@ -1242,23 +1185,23 @@ const Events = () => {
                 }}
                 onFooterStateChange={setRegistrationFooterState}
                 onFooterSubmitChange={handleFooterSubmitChange}
-                onRegistered={(eventId, paymentRequired, registrationId) => {
-                  if (paymentRequired) {
-                    setEvents((prev) => prev.map((event) => (
-                      event.id === eventId ? { ...event, is_registered: false, is_pending_payment: true, pending_registration_id: registrationId ?? null } : event
-                    )));
-                    setExpandedEvent((prev) => (
-                      prev && prev.id === eventId ? { ...prev, is_registered: false, is_pending_payment: true, pending_registration_id: registrationId ?? null } : prev
-                    ));
-                    return;
-                  }
-                  markPersistedRegistered(eventId);
+                onRegistered={(eventId) => {
+                  const markRegistered = (event: ExpandedEvent): ExpandedEvent => ({
+                    ...event,
+                    is_registered: true,
+                    is_pending_payment: false,
+                    pending_checkout_id: null,
+                  });
                   setEvents((prev) => prev.map((event) => (
-                    event.id === eventId ? { ...event, is_registered: true, is_pending_payment: false, pending_registration_id: null } : event
+                    event.id === eventId ? markRegistered(event) : event
                   )));
                   setExpandedEvent((prev) => (
-                    prev && prev.id === eventId ? { ...prev, is_registered: true, is_pending_payment: false, pending_registration_id: null } : prev
+                    prev && prev.id === eventId ? markRegistered(prev) : prev
                   ));
+                  const cached = eventCacheRef.current.get(eventId);
+                  if (cached) {
+                    eventCacheRef.current.set(eventId, markRegistered(cached));
+                  }
                 }}
               />
                     ) : (

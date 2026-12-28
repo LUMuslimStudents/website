@@ -1,20 +1,186 @@
-// cancel-event-registration — cancels a pending (unpaid) event registration
-// from the expanded event card. Deletes the registration row; the profile and
-// form-answer rows cascade with it. Any open Stripe Checkout Session is
-// expired first so a stale payment tab cannot charge after cancellation.
-// Refuses if the registration is already paid (refunds are handled manually
-// via the Stripe dashboard).
+// cancel-event-registration — cancels an unpaid event checkout from the
+// payment page.
+//   * new flow: accepts { checkout_id } → expires the open Stripe session and
+//     deletes the disposable pending_event_checkouts row (no registration row
+//     exists yet). Refuses if payment already completed/processing.
+//   * legacy flow: accepts { registration_id } for a pre-migration pending
+//     registration draft (kept for safety; new rows are never 'pending').
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import {
   adminClient,
   corsHeaders,
+  handlePaidEventSession,
+  isPaidSession,
   jsonResponse,
+  normalizeUserId,
   reconcilePaymentRow,
   stripe,
   userClient,
+  type StripeSession,
 } from '../_shared/stripe-payments.ts';
 
-type CancelRequest = { registration_id?: string };
+type CancelRequest = {
+  checkout_id?: string;
+  registration_id?: string;
+};
+
+const cancelPendingCheckout = async (checkoutId: string, userId: string) => {
+  const { data: staging, error: stagingError } = await adminClient
+    .from('pending_event_checkouts')
+    .select('id, user_id, status, stripe_session_id')
+    .eq('id', checkoutId)
+    .maybeSingle();
+  if (stagingError) throw stagingError;
+
+  // Idempotent: already gone → treat as success.
+  if (!staging) {
+    return jsonResponse({ message: 'Checkout cancelled.' });
+  }
+  if (staging.user_id !== userId) {
+    return jsonResponse({ error: 'Forbidden' }, 403);
+  }
+  if (staging.status === 'processing') {
+    return jsonResponse(
+      { error: 'Your payment is being processed and can no longer be cancelled.' },
+      409,
+    );
+  }
+
+  const sessionId = staging.stripe_session_id as string | null;
+  if (sessionId) {
+    let safeToDelete = false;
+    try {
+      await stripe().checkout.sessions.expire(sessionId);
+      safeToDelete = true;
+    } catch (expireErr) {
+      console.warn('cancel-event-registration: session expire failed', expireErr);
+      // Expire fails when the session already completed — re-check first so
+      // we never delete staging for a paid session.
+      try {
+        const session = (await stripe().checkout.sessions.retrieve(
+          sessionId,
+        )) as unknown as StripeSession;
+        if (isPaidSession(session)) {
+          const outcome = await handlePaidEventSession(session);
+          const registrationId =
+            'registrationId' in outcome ? outcome.registrationId : undefined;
+          return jsonResponse(
+            {
+              error: 'Payment already completed — you are registered.',
+              registration_id: registrationId,
+            },
+            409,
+          );
+        }
+        if (session.status === 'complete') {
+          return jsonResponse(
+            { error: 'Your payment is being processed and can no longer be cancelled.' },
+            409,
+          );
+        }
+        if (session.status === 'expired') {
+          safeToDelete = true;
+        }
+      } catch (retrieveErr) {
+        console.warn('cancel-event-registration: session re-check failed', retrieveErr);
+      }
+    }
+
+    if (!safeToDelete) {
+      return jsonResponse(
+        { error: 'Could not cancel the checkout right now. Please try again.' },
+        500,
+      );
+    }
+
+    const { error: deleteError } = await adminClient
+      .from('pending_event_checkouts')
+      .delete()
+      .eq('id', checkoutId)
+      .eq('stripe_session_id', sessionId);
+    if (deleteError) throw deleteError;
+  } else {
+    const { error: deleteError } = await adminClient
+      .from('pending_event_checkouts')
+      .delete()
+      .eq('id', checkoutId);
+    if (deleteError) throw deleteError;
+  }
+
+  return jsonResponse({ message: 'Checkout cancelled.' });
+};
+
+
+const cancelLegacyRegistration = async (
+  registrationId: string,
+  userId: string,
+) => {
+  const { data: registration, error: regError } = await adminClient
+    .from('event_registrations')
+    .select('id, user_id, transaction:transactions(id, payment_status, stripe_session_id)')
+    .eq('id', registrationId)
+    .maybeSingle();
+  if (regError) throw regError;
+
+  // Idempotent: already gone → treat as success.
+  if (!registration) {
+    return jsonResponse({ message: 'Registration cancelled.' });
+  }
+  if (registration.user_id !== userId) {
+    return jsonResponse({ error: 'Forbidden' }, 403);
+  }
+
+  const txn = registration.transaction as unknown as
+    | { id: string; payment_status: string; stripe_session_id: string | null }
+    | null;
+
+  if (txn?.payment_status === 'paid') {
+    return jsonResponse(
+      {
+        error:
+          'This registration is already paid. Contact the treasurer to cancel and request a refund.',
+      },
+      409,
+    );
+  }
+
+  const sessionId = txn?.stripe_session_id ?? null;
+  if (sessionId) {
+    try {
+      await stripe().checkout.sessions.expire(sessionId);
+    } catch {
+      try {
+        const session = (await stripe().checkout.sessions.retrieve(
+          sessionId,
+        )) as unknown as StripeSession;
+        if (isPaidSession(session)) {
+          await reconcilePaymentRow(session, 'paid');
+          return jsonResponse(
+            {
+              error:
+                'Payment already completed — contact the treasurer to cancel and request a refund.',
+            },
+            409,
+          );
+        }
+      } catch (retrieveErr) {
+        console.warn('cancel-event-registration: legacy session re-check failed', retrieveErr);
+      }
+    }
+  }
+
+  const { error: deleteError } = await adminClient
+    .from('event_registrations')
+    .delete()
+    .eq('id', registrationId);
+  if (deleteError) throw deleteError;
+
+  if (txn?.id) {
+    await adminClient.from('transactions').delete().eq('id', txn.id);
+  }
+
+  return jsonResponse({ message: 'Registration cancelled.' });
+};
 
 serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -26,10 +192,6 @@ serve(async (req) => {
 
   try {
     const body = (await req.json()) as CancelRequest;
-    const registrationId = body.registration_id;
-    if (!registrationId) {
-      return jsonResponse({ error: 'registration_id is required' }, 400);
-    }
 
     const {
       data: { user },
@@ -39,74 +201,17 @@ serve(async (req) => {
       return jsonResponse({ error: 'Unauthorized' }, 401);
     }
 
-    const { data: registration, error: regError } = await adminClient
-      .from('event_registrations')
-      .select('id, user_id, transaction:transactions(id, payment_status, stripe_session_id)')
-      .eq('id', registrationId)
-      .maybeSingle();
-    if (regError) throw regError;
-
-    // Idempotent: already gone → treat as success.
-    if (!registration) {
-      return jsonResponse({ message: 'Registration cancelled.' });
+    const checkoutId = normalizeUserId(body.checkout_id);
+    if (checkoutId) {
+      return await cancelPendingCheckout(checkoutId, user.id);
     }
 
-    if (registration.user_id !== user.id) {
-      return jsonResponse({ error: 'Forbidden' }, 403);
+    const registrationId = normalizeUserId(body.registration_id);
+    if (registrationId) {
+      return await cancelLegacyRegistration(registrationId, user.id);
     }
 
-    if (registration.transaction?.payment_status === 'paid') {
-      return jsonResponse(
-        {
-          error:
-            'This registration is already paid. Contact the treasurer to cancel and request a refund.',
-        },
-        409,
-      );
-    }
-
-    // ── Expire any open Checkout Session (closes the pay-vs-cancel race) ────
-    const sessionId = registration.transaction?.stripe_session_id ?? null;
-    if (sessionId) {
-      try {
-        await stripe().checkout.sessions.expire(sessionId);
-      } catch (err) {
-        // Expire fails when the session already completed — re-check and
-        // reconcile so we never delete a registration that was paid.
-        try {
-          const session = await stripe().checkout.sessions.retrieve(sessionId);
-          if (session.payment_status === 'paid') {
-            await reconcilePaymentRow(session, 'paid');
-            return jsonResponse(
-              {
-                error:
-                  'Payment already completed — contact the treasurer to cancel and request a refund.',
-              },
-              409,
-            );
-          }
-        } catch (retrieveErr) {
-          console.warn(
-            'cancel-event-registration: session re-check failed',
-            retrieveErr,
-          );
-        }
-      }
-    }
-
-    // ── Delete the row + its transaction (profile + answers cascade) ────────
-    const txnId = registration.transaction?.id ?? null;
-    const { error: deleteError } = await adminClient
-      .from('event_registrations')
-      .delete()
-      .eq('id', registrationId);
-    if (deleteError) throw deleteError;
-
-    if (txnId) {
-      await adminClient.from('transactions').delete().eq('id', txnId);
-    }
-
-    return jsonResponse({ message: 'Registration cancelled.' });
+    return jsonResponse({ error: 'checkout_id is required' }, 400);
   } catch (error) {
     console.error('cancel-event-registration error:', error);
     return jsonResponse(

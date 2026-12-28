@@ -9,7 +9,7 @@ type RegistrationStatus = Database['public']['Enums']['EventRegistrationStatus']
 type CurrentEventResponse = EventRow & {
     is_registered: boolean;
     is_pending_payment: boolean;
-    pending_registration_id: string | null;
+    pending_checkout_id: string | null;
 };
 
 type EventByIdResponse = CurrentEventResponse & {
@@ -17,22 +17,23 @@ type EventByIdResponse = CurrentEventResponse & {
 };
 
 /**
- * Registration state for one user + one event. A registration only counts as
- * "real" once it's paid (or when no payment is required). Unpaid paid-event
- * rows are drafts: invisible everywhere except as a "complete your payment"
- * prompt. The status field stays admin-driven (seat tracker) — payment state
- * lives in payment_status.
+ * Registration state for one user + one event. Paid events only create a
+ * registration row after payment is verified, so a non-cancelled row is a
+ * registration; the payment check remains as defense-in-depth. An abandoned
+ * paid checkout lives in pending_event_checkouts and is surfaced as a
+ * "Complete payment" prompt (never as an admin-visible registration). The
+ * status field stays admin-driven (attendance) — payment state is separate.
  */
 type RegistrationState = {
     is_registered: boolean;
     is_pending_payment: boolean;
-    pending_registration_id: string | null;
+    pending_checkout_id: string | null;
 };
 
 const NO_REGISTRATION: RegistrationState = {
     is_registered: false,
     is_pending_payment: false,
-    pending_registration_id: null,
+    pending_checkout_id: null,
 };
 
 const getOptionalUser = async () => {
@@ -61,24 +62,47 @@ const getRegistrationStates = async (
         return states;
     }
 
-    const { data: registrations, error: registrationError } = await supabase
-        .from('event_registrations')
-        .select('event_id, id, payment_required, transaction:transactions(payment_status)')
-        .eq('user_id', userId)
-        .neq('status', 'cancelled' as RegistrationStatus)
-        .in('event_id', eventIds);
+    const [registrationsResult, pendingResult] = await Promise.all([
+        supabase
+            .from('event_registrations')
+            .select('event_id, id, payment_required, transaction:transactions(payment_status)')
+            .eq('user_id', userId)
+            .neq('status', 'cancelled' as RegistrationStatus)
+            .in('event_id', eventIds),
+        supabase
+            .from('pending_event_checkouts')
+            .select('id, event_id')
+            .eq('user_id', userId)
+            .in('status', ['open', 'processing'])
+            .in('event_id', eventIds),
+    ]);
 
-    if (registrationError) {
-        throw new Error(registrationError.message);
+    if (registrationsResult.error) {
+        throw new Error(registrationsResult.error.message);
+    }
+    if (pendingResult.error) {
+        throw new Error(pendingResult.error.message);
     }
 
-    for (const registration of registrations ?? []) {
+    const registeredEventIds = new Set<number>();
+    for (const registration of registrationsResult.data ?? []) {
         const isReal =
             !registration.payment_required || registration.transaction?.payment_status === 'paid';
+        if (!isReal) continue;
+        registeredEventIds.add(registration.event_id);
         states.set(registration.event_id, {
-            is_registered: isReal,
-            is_pending_payment: !isReal,
-            pending_registration_id: isReal ? null : registration.id,
+            is_registered: true,
+            is_pending_payment: false,
+            pending_checkout_id: null,
+        });
+    }
+
+    for (const pending of pendingResult.data ?? []) {
+        if (registeredEventIds.has(pending.event_id)) continue;
+        states.set(pending.event_id, {
+            is_registered: false,
+            is_pending_payment: true,
+            pending_checkout_id: pending.id,
         });
     }
 
@@ -189,11 +213,36 @@ export const fetchEventById = async (eventId: number, includeFormFields = true):
         if (existing) {
             const isReal =
                 !existing.payment_required || existing.transaction?.payment_status === 'paid';
-            registrationState = {
-                is_registered: isReal,
-                is_pending_payment: !isReal,
-                pending_registration_id: isReal ? null : existing.id,
-            };
+            if (isReal) {
+                registrationState = {
+                    is_registered: true,
+                    is_pending_payment: false,
+                    pending_checkout_id: null,
+                };
+            }
+        }
+
+        if (!registrationState.is_registered) {
+            const { data: pending, error: pendingError } = await supabase
+                .from('pending_event_checkouts')
+                .select('id')
+                .eq('event_id', event.id)
+                .eq('user_id', user.id)
+                .in('status', ['open', 'processing'])
+                .limit(1)
+                .maybeSingle();
+
+            if (pendingError) {
+                throw new Error(pendingError.message);
+            }
+
+            if (pending) {
+                registrationState = {
+                    is_registered: false,
+                    is_pending_payment: true,
+                    pending_checkout_id: pending.id,
+                };
+            }
         }
     }
 

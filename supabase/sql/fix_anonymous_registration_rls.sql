@@ -1,10 +1,11 @@
 -- ============================================================================
--- Allow anonymous (guest) event registrations.
+-- DEPRECATED / DO NOT RUN. Superseded by the commit-on-payment flow.
 --
--- Problem: Existing policies use `auth.uid() = user_id`, which is NULL=NULL
--- for anonymous users → evaluates to NULL (not TRUE) → insert rejected.
---
--- Run this in the Supabase SQL Editor.
+-- This historical patch re-opened direct client INSERT into
+-- event_registrations / profiles / answers for anonymous guests. Registration
+-- writes are now server-side only (register-event edge function + commit RPCs)
+-- and `rls_policies.sql` + `embedded_checkout_schema.sql` revoke those write
+-- policies. Kept only for git history.
 -- ============================================================================
 
 -- ── event_registrations: allow anonymous inserts ───────────────────────────

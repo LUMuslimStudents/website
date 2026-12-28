@@ -156,14 +156,14 @@ export const membershipCheckoutData = async (
 
 export const membershipCancelData = async () => cancelMembership();
 
-export const eventCheckoutData = async (registrationId: string) =>
-  createEventCheckout(registrationId);
+export const eventCheckoutData = async (checkoutId: string) =>
+  createEventCheckout(checkoutId);
 
 export const donationCheckoutData = async (amount: number) =>
   createDonationCheckout(amount);
 
-export const eventCancellationData = async (registrationId: string) =>
-  cancelEventRegistration(registrationId);
+export const eventCancellationData = async (checkoutId: string) =>
+  cancelEventRegistration(checkoutId);
 
 export const paymentVerifyData = async (sessionId: string) =>
   verifyPayment(sessionId);

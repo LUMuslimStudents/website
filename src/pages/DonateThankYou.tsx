@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
 
-type State = "loading" | "thankyou" | "failed";
+type State = "loading" | "processing" | "thankyou" | "failed";
 
 const CONFETTI_COLORS = [
   "#1f6feb",
@@ -19,21 +19,27 @@ const CONFETTI_COLORS = [
   "#7048e8",
 ];
 
+const rand = (seed: number) => {
+  const value = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return value - Math.floor(value);
+};
+
 const ConfettiBurst = () => {
   const particles = useMemo(
     () =>
       Array.from({ length: 48 }, (_, i) => {
-        const angle = Math.random() * Math.PI * 2;
-        const distance = 140 + Math.random() * 220;
+        const base = i * 7 + 1;
+        const angle = rand(base) * Math.PI * 2;
+        const distance = 140 + rand(base + 1) * 220;
         return {
           id: i,
           x: Math.cos(angle) * distance,
           y: Math.sin(angle) * distance,
-          rotate: (Math.random() - 0.5) * 720,
+          rotate: (rand(base + 2) - 0.5) * 720,
           color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-          delay: Math.random() * 0.2,
-          size: 6 + Math.random() * 9,
-          round: Math.random() > 0.5,
+          delay: rand(base + 3) * 0.2,
+          size: 6 + rand(base + 4) * 9,
+          round: rand(base + 5) > 0.5,
         };
       }),
     [],
@@ -112,7 +118,7 @@ const DonateThankYou = () => {
   const [state, setState] = useState<State>("loading");
   const location = useLocation();
   const navigate = useNavigate();
-  const { loading: authLoading } = useAuth();
+  const { loading: authLoading, refresh } = useAuth();
 
   useEffect(() => {
     if (authLoading) return;
@@ -126,10 +132,19 @@ const DonateThankYou = () => {
         return;
       }
 
-      for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await refresh();
+      } catch {
+        // verification itself decides what is allowed (donations can be anonymous)
+      }
+      if (cancelled) return;
+
+      const delays = [0, 2000, 4000, 8000];
+      let sawProcessing = false;
+      for (let attempt = 0; attempt < delays.length; attempt++) {
         if (cancelled) return;
         if (attempt > 0) {
-          await new Promise((resolve) => setTimeout(resolve, 2000));
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
         }
         try {
           const result = await apiRequest(
@@ -141,20 +156,23 @@ const DonateThankYou = () => {
             setState("thankyou");
             return;
           }
+          if (result?.status === "processing") {
+            sawProcessing = true;
+          }
         } catch (error) {
           console.error("Donation verification attempt failed:", error);
         }
       }
 
-      if (!cancelled) setState("failed");
+      if (!cancelled) setState(sawProcessing ? "processing" : "failed");
     };
 
-    verify();
+    void verify();
 
     return () => {
       cancelled = true;
     };
-  }, [location.search, authLoading]);
+  }, [location.search, authLoading, refresh]);
 
   return (
     <div className="min-h-dvh flex flex-col">
@@ -174,6 +192,29 @@ const DonateThankYou = () => {
               <p className="text-muted-foreground">
                 Confirming your donation…
               </p>
+            </div>
+          ) : state === "processing" ? (
+            <div className="space-y-4">
+              <div className="flex flex-col items-center gap-3">
+                <div className="flex h-16 w-16 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-950/50">
+                  <Loader2 className="h-8 w-8 animate-spin text-amber-600" />
+                </div>
+                <h1 className="text-2xl font-semibold">Payment processing</h1>
+                <p className="text-muted-foreground">
+                  Your donation is being processed. It will be confirmed as soon as
+                  the payment clears.
+                </p>
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
+                <Button onClick={() => window.location.reload()}>
+                  <RotateCcw className="h-4 w-4" />
+                  Refresh status
+                </Button>
+                <Button variant="outline" onClick={() => navigate("/")}>
+                  <Home className="h-4 w-4" />
+                  Return home
+                </Button>
+              </div>
             </div>
           ) : state === "thankyou" ? (
             <div className="space-y-6">

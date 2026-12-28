@@ -1,4 +1,5 @@
 import { useId, useState, type ComponentType } from "react";
+import { useNavigate } from "react-router-dom";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { Reveal } from "@/components/Reveal";
@@ -8,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { ExternalLink, Heart, Landmark, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiRequest } from "@/lib/api";
+import { EmbeddedCheckoutCard } from "@/components/payment/EmbeddedCheckoutCard";
 
 const DEFAULT_PRESETS = [50, 100, 250, 500];
 
@@ -22,6 +24,13 @@ type DonationPanelProps = {
   defaultAmount?: number;
 };
 
+type DonationCheckout = {
+  clientSecret: string;
+  sessionId: string;
+  amount: number | null;
+  currency: string;
+};
+
 const DonationPanel = ({
   title,
   description,
@@ -30,9 +39,11 @@ const DonationPanel = ({
   defaultAmount = 100,
 }: DonationPanelProps) => {
   const inputId = useId();
+  const navigate = useNavigate();
   const [amount, setAmount] = useState<number>(defaultAmount);
   const [customValue, setCustomValue] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
+  const [checkout, setCheckout] = useState<DonationCheckout | null>(null);
 
   const resolvedAmount =
     customValue.trim() !== "" ? Number(customValue) : amount;
@@ -49,10 +60,33 @@ const DonationPanel = ({
       const result = await apiRequest("/donations/checkout", "POST", {
         amount: value,
       });
-      if (result?.url) {
-        window.location.assign(result.url);
+      if (
+        result?.status === "requires_payment" &&
+        result.client_secret &&
+        result.session_id
+      ) {
+        setCheckout({
+          clientSecret: result.client_secret,
+          sessionId: result.session_id,
+          amount:
+            typeof result.amount === "number" && Number.isFinite(result.amount)
+              ? result.amount
+              : value,
+          currency:
+            typeof result.currency === "string" && result.currency
+              ? result.currency.toUpperCase()
+              : "SEK",
+        });
+      } else if (result?.status === "paid") {
+        if (result.session_id) {
+          navigate(`/donate/thank-you?session_id=${encodeURIComponent(result.session_id)}`, { replace: true });
+        } else {
+          navigate("/donate/thank-you", { replace: true });
+        }
       } else {
-        throw new Error("No checkout URL returned");
+        throw new Error(
+          result?.error || "Could not start the donation. Please try again.",
+        );
       }
     } catch (error) {
       toast.error(
@@ -75,58 +109,84 @@ const DonationPanel = ({
       </p>
 
       <div className="mt-6 space-y-4">
-        <div className="grid grid-cols-2 gap-2">
-          {presets.map((preset) => (
-            <Button
-              key={preset}
-              type="button"
-              variant={
-                amount === preset && customValue.trim() === ""
-                  ? "default"
-                  : "outline"
+        {checkout ? (
+          <>
+            <div className="flex items-center justify-between rounded-xl border border-border/70 bg-background/50 px-4 py-3 text-sm">
+              <span className="text-muted-foreground">One-time donation</span>
+              <span className="font-semibold">
+                {checkout.amount ?? Math.round(resolvedAmount)} {checkout.currency}
+              </span>
+            </div>
+            <EmbeddedCheckoutCard
+              key={`${checkout.sessionId}:${checkout.clientSecret}`}
+              clientSecret={checkout.clientSecret}
+              sessionId={checkout.sessionId}
+              onPaid={() =>
+                navigate(
+                  `/donate/thank-you?session_id=${encodeURIComponent(checkout.sessionId)}`,
+                  { replace: true },
+                )
               }
-              onClick={() => {
-                setAmount(preset);
-                setCustomValue("");
-              }}
+              onCancel={() => setCheckout(null)}
+              cancelLabel="Change amount"
+            />
+          </>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              {presets.map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  variant={
+                    amount === preset && customValue.trim() === ""
+                      ? "default"
+                      : "outline"
+                  }
+                  onClick={() => {
+                    setAmount(preset);
+                    setCustomValue("");
+                  }}
+                >
+                  {preset} SEK
+                </Button>
+              ))}
+            </div>
+
+            <div>
+              <label
+                className="text-sm text-muted-foreground"
+                htmlFor={inputId}
+              >
+                Custom amount (SEK)
+              </label>
+              <Input
+                id={inputId}
+                type="number"
+                min={3}
+                inputMode="numeric"
+                placeholder="e.g. 100"
+                value={customValue}
+                onChange={(e) => setCustomValue(e.target.value)}
+                className="mt-1"
+              />
+            </div>
+
+            <Button
+              className="w-full"
+              onClick={handleDonate}
+              disabled={submitting}
             >
-              {preset} SEK
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Heart className="h-4 w-4" />
+              )}
+              Donate{" "}
+              {Number.isFinite(resolvedAmount) ? `${resolvedAmount} SEK` : ""}
             </Button>
-          ))}
-        </div>
-
-        <div>
-          <label
-            className="text-sm text-muted-foreground"
-            htmlFor={inputId}
-          >
-            Custom amount (SEK)
-          </label>
-          <Input
-            id={inputId}
-            type="number"
-            min={3}
-            inputMode="numeric"
-            placeholder="e.g. 100"
-            value={customValue}
-            onChange={(e) => setCustomValue(e.target.value)}
-            className="mt-1"
-          />
-        </div>
-
-        <Button
-          className="w-full"
-          onClick={handleDonate}
-          disabled={submitting}
-        >
-          {submitting ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Heart className="h-4 w-4" />
-          )}
-          Donate{" "}
-          {Number.isFinite(resolvedAmount) ? `${resolvedAmount} SEK` : ""}
-        </Button>
+          </>
+        )}
       </div>
     </div>
   );

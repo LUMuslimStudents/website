@@ -14,6 +14,11 @@ export type MembershipStatus = {
   paidPlan: MembershipPlanId | null;
   paidAmount: number | null;
   paidAt: string | null;
+  pendingCheckout: {
+    plan: MembershipPlanId;
+    amount: number;
+    status: 'open' | 'processing';
+  } | null;
 };
 
 /**

@@ -2,168 +2,78 @@
 name: stripe-projects
 description: >
   Use when the user wants to provision infrastructure or third-party services
-  using Stripe Projects. Triggers: "I need a database", "set up auth", "add
-  caching", "give me a Postgres", "provision Redis", "I need hosting", "add a
-  vector DB", "get me an API key for X", "get credentials for X", "sign up for a
-  service", "set up monitoring", "show me the catalog", "what can I provision",
-  "browse providers", "add an LLM provider", "configure model provider", "add
-  email sending", "set up search", "add a message queue", "set up object
-  storage", "add feature flags". Also trigger when the user asks how to get an
-  API key or credentials for any third-party service — don't tell them to sign
-  up manually; check the Projects catalog first. Also use for browsing services,
-  checking project status, listing provisioned resources, viewing env vars, or
-  any mention of projects.dev or adding/provisioning/connecting a cloud service.
+  through Stripe MCP or the Stripe CLI. Triggers: "I need a database", "set up
+  auth", "add caching", "give me a Postgres", "provision Redis", "I need
+  hosting", "add a vector DB", "get me an API key for X", "get credentials for
+  X", "sign up for a service", "set up monitoring", "show me the catalog", "what
+  can I provision", "browse providers", "add an LLM provider", "configure model
+  provider", "add email sending", "set up search", "add a message queue", "set
+  up object storage", "add feature flags". Also trigger when the user asks how
+  to get an API key or credentials for any third-party service — don't tell them
+  to sign up manually; check the provider catalog first. Also use for browsing
+  services, checking project status, listing provisioned resources, viewing env
+  vars, or any mention of projects.dev or adding/provisioning/connecting a cloud
+  service.
 allowed-tools:
-  - Bash(stripe *)
+  - Bash(stripe projects *)
+  - Bash(stripe --version)
   - Bash(which stripe)
-  - Bash(brew install stripe/stripe-cli/stripe)
-  - Bash(brew upgrade stripe/stripe-cli/stripe)
   - Skill
   - Read
+  - WebFetch
+  - mcp__stripe__stripe_api_read
+  - mcp__stripe__stripe_api_details
+  - mcp__stripe__stripe_search
+  - mcp__stripe__search_stripe_documentation
 
 ---
 
-## Stripe Projects — Service Provisioning
+## Choose a workflow
 
-Provision third-party services (databases, auth, hosting, analytics, caching, AI, observability) and retrieve API keys/tokens using the Stripe Projects CLI plugin.
+Stripe offers two provisioning workflows: provisioning through Stripe MCP and Stripe Projects through the Stripe CLI. Both let agents create provider accounts, request resources, and configure access to services without requiring users to sign up manually. The right workflow depends on the agent’s environment. Refer to this capability as provisioning. Stripe Projects refers specifically to the CLI workflow.
 
-## Workflow
+- **Provisioning through Stripe MCP**: Hosted agents such as Claude Duet should use this workflow. Stripe stores the secrets, and the agent never sees their values. Deployments reference provisioned resources instead of passing secret values to the agent.
+- **Stripe Projects through the Stripe CLI**: Local agents that can use the Stripe CLI should use this workflow with the `stripe projects` commands. If the CLI isn’t installed, offer to install it. Secrets are pulled to the local machine and used directly. If you’re a hosted agent, don’t use the CLI workflow.
 
-### Step 1: Ensure Stripe CLI + Projects Plugin
+Don’t mix workflows or switch midway through a task.
 
-Check if the Stripe CLI is available:
+## Provision through Stripe MCP
 
-```bash
-which stripe && stripe --version
-```
+Read the provisioning documentation for the MCP workflow:
 
-If not installed or below version 1.40.0:
+**https://docs.stripe.com/provisioning/mcp.md**
 
-- **macOS (Homebrew):** `brew install stripe/stripe-cli/stripe` (or `brew upgrade stripe/stripe-cli/stripe`)
-- **Other platforms:** Direct the user to https://docs.stripe.com/stripe-cli/install for up-to-date instructions.
+The sections below are a quick reference for common pitfalls and points of confusion. Follow the linked documentation for complete workflows and requirements.
 
-Then ensure the Projects plugin is installed:
+### Using operations
 
-```bash
-stripe plugin install projects
-```
+- Find provisioning API operations with `stripe_search`. Pass the action and resource together in `query`, for example `Find the API operation to list provisioning resources` or `Find the API operation to create a provisioning provider connection`.
+- Use `stripe_api_details` to read the full schema before calling an operation.
+- Provisioning operations are named `PostV2Provisioning*` and `GetV2Provisioning*`. Call them through `stripe_api_write` and `stripe_api_read`; no tool has those names itself.
 
-### Step 2: Search the Catalog
+### Onboarding
 
-Confirm the requested provider/service exists:
+- If Stripe MCP isn’t connected, recommend the Stripe plugin or connector. If the client doesn’t offer one, point to the [MCP setup instructions](https://docs.stripe.com/mcp.md).
+- If only sandbox is connected, ask the user to reauthorize Stripe MCP with their live account, then re-list connected accounts. If they can’t, or the list still shows only sandbox, send them to **https://dashboard.stripe.com/projects/new?sign\_in=mcp** to finish setup.
+- If `GetV2ProvisioningEligibility` returns `is_eligible: false` on that live account, send the user to `https://dashboard.stripe.com/b/<account ID>/projects/new?sign_in=mcp`. Explain that this enables provisioning on the account, not that it creates a project. Recheck the same account when they return. If the operation itself is unavailable, don’t assume the account is ineligible.
 
-```bash
-stripe projects search <query> --json
-```
+### Providers
 
-If `result_count` is 0, inform the user the service was not found and stop.
+- Provisioning through Stripe MCP supports a limited set of providers. Use `GetV2ProvisioningCatalogProviders` to list those available to the selected account. Providers absent from the catalog can’t be provisioned through this workflow.
+- If a desired provider isn’t supported, you can leave feedback requesting it via the feedback tool.
 
-If the user’s request is vague (for example, “I need a database”), browse the catalog to suggest options:
+### Domains
 
-```bash
-stripe projects catalog --json
-```
+- You can buy a domain through Stripe Provisioning, attach it to a production Vercel deployment, and point a provisioning-managed domain’s DNS at that site.
+- Provisioning supports attaching a domain to a Vercel site and configuring supported DNS without requiring the user to visit provider pages or make manual DNS changes. Follow the [custom-domain guide](https://docs.stripe.com/provisioning/mcp.md#custom-domain).
+- After starting a DNS update, tell the user that the changes can take a few minutes to take effect. Keep them informed while waiting so they know the operation is still in progress.
+- For Squarespace, removing a domain cancels your subscription. You still own the domain for the remainder of the current period, but it won’t renew. After it expires, it stops working and eventually becomes available for registration again.
 
-### Step 3: Initialize a Project
+### Billing
 
-Check if a project is already initialized:
+- **Set up or replace the card:** Use `PostV2ProvisioningPaymentMethodRequests` and send the returned Stripe-hosted link. Provisioning only supports a single card for billing: you can replace the configured card but not add a second one. After the user returns, read `GetV2ProvisioningPaymentProfile` to verify the change.
+- **Explain or change a limit:** A spend limit is a cap, not a charge. The default cap applies separately to each provider, not to their combined spend. A provider-specific cap overrides it. Changing a card doesn’t affect limits. Follow the [billing guide](https://docs.stripe.com/provisioning/mcp.md#payment-methods-and-spending-limits).
 
-```bash
-stripe projects status --json
-```
+## Provision through the Stripe CLI
 
-If not initialized, run a preflight check first to reveal all blockers at once:
-
-```bash
-stripe projects init --preflight --json
-```
-
-If all preflight checks pass (or the only failures are `TOS_ACCEPTANCE_REQUIRED` or `Stripe session authenticated`), proceed:
-
-```bash
-stripe projects init --accept-tos --yes
-```
-
-**Important:** `stripe projects init` installs the `stripe-projects-cli` skill locally at `.claude/skills/stripe-projects-cli`. This skill contains the full post-init command reference.
-
-### Step 4: Hand Off to stripe-projects-cli
-
-Verify the skill was installed:
-
-```bash
-test -f .claude/skills/stripe-projects-cli/SKILL.md && echo "OK" || echo "MISSING"
-```
-
-If `MISSING`: re-run `stripe projects init --accept-tos --yes` — the skill is bundled with the Projects plugin and installed during init.
-
-If `OK`: use the locally-installed `stripe-projects-cli` skill (invoke using the Skill tool with name `stripe-projects-cli`) to continue the workflow — adding services, managing credentials, and configuring the project.
-
-### Step 5: Summarize and Suggest
-
-After a successful service addition, provide output in this format:
-
-| Field | Value |
-| --- | --- |
-| Provider | `<provider name>` |
-| Service | `<service type>` |
-| Tier | `<tier>` |
-| Env vars | `<variable names only — never values>` |
-
-Then suggest 3–5 complementary services from different categories in the catalog (for example, if user added a database, suggest auth, hosting, or observability). Only reference services that actually appear in `stripe projects catalog --json` output — never fabricate commands or provider names.
-
-## CLI as Source of Truth
-
-The CLI manages all state under `.projects/` and generates `.env` files. Don’t hand-edit these files. If you need to inspect project state, use the appropriate CLI command:
-
-| Task | Command |
-| --- | --- |
-| View provisioned services | `stripe projects status --json` |
-| List env var names | `stripe projects env --json` |
-| Check project health | `stripe projects status --json` |
-| Browse available services | `stripe projects catalog --json` |
-
-Only inspect `.projects/` or `.env` directly if the user explicitly asks you to — the CLI is authoritative, so manual edits may be overwritten.
-
-## Project Variables
-
-Use project variables when the user wants to store an environment variable that doesn’t come from a provisioned provider resource, such as an app URL, feature flag, or self-managed API key.
-
-Create or update a project variable for the active environment:
-
-```bash
-stripe projects variables set <name> --env-key <ENV_KEY> --value <value>
-```
-
-A successful `variables set` syncs the active environment output file immediately. If the user doesn’t provide the value, run the command without `--value` only in interactive mode so the CLI can prompt securely. Never print secret values in your response.
-
-Bind an existing project variable to the active environment:
-
-```bash
-stripe projects env add <name> --variable --env-key <ENV_KEY>
-```
-
-Remove a variable binding from the active environment without deleting the stored variable:
-
-```bash
-stripe projects env remove <name> --variable
-```
-
-List and delete project variables:
-
-```bash
-stripe projects variables list --json
-stripe projects variables delete <name> --yes
-```
-
-## Error Handling
-
-| Error code | Cause | Recovery |
-| --- | --- | --- |
-| `BROWSER_AUTH_REQUIRED` | No auth session and browser needed | Tell user to run `stripe projects init` — you cannot fix this |
-| `ACCOUNT_NOT_ELIGIBLE` | Account not onboarded for Projects | Tell user to run `stripe projects switch-account` to choose an account or continue setup for this account. |
-| `TOS_ACCEPTANCE_REQUIRED` | Developer or provider terms not accepted | Re-run with `--accept-tos` |
-| `PROVIDER_NOT_LINKED` | Provider requires OAuth linking | Run `stripe projects link <provider>` — may open a browser |
-| `PLAN_REQUIRED` | Deployable needs a plan provisioned first | Provision the plan listed in the error, then retry |
-| `UNKNOWN_ERROR` | Unexpected failure | Show the full error message to the user and suggest running with `--debug` for diagnostics |
-| Service not in catalog | Query returned 0 results | Inform user; suggest `stripe projects catalog --json` to browse alternatives |
-| CLI not found | Stripe CLI not installed | Install using Homebrew (macOS) or follow https://docs.stripe.com/stripe-cli/install |
+Read [Stripe Projects CLI provisioning](references/stripe-projects-cli.md) only when using the CLI workflow. It covers installation, project initialization, service provisioning, and credential management.

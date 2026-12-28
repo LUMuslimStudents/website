@@ -1,6 +1,10 @@
 -- ============================================================================
 -- Revoke direct client writes to event registrations.
 --
+-- NOTE: superseded by `rls_policies.sql` + `embedded_checkout_schema.sql`,
+-- which are the canonical source for these policies. This file is kept for
+-- history; running it is harmless and matches the hardened state.
+--
 -- Registration creation now happens in the `register-event` Edge Function,
 -- which runs with the service-role key and derives price, eligibility,
 -- deadline, status, and payment requirements server-side. This file removes

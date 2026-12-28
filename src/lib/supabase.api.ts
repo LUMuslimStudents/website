@@ -460,10 +460,10 @@ export const SupabaseRequest = async (
     return membershipCancelData();
   }
 
-  // ── Event registration checkout → Stripe hosted page ───────────
+  // ── Event registration checkout → Stripe embedded session ──────
   const eventCheckoutMatch = endpoint.match(/^\/events\/(\d+)\/checkout$/);
   if (eventCheckoutMatch && method === 'POST') {
-    return eventCheckoutData(body?.registration_id);
+    return eventCheckoutData(body?.checkout_id);
   }
 
   // ── Donation checkout → Stripe hosted page ─────────────────────
@@ -471,12 +471,12 @@ export const SupabaseRequest = async (
     return donationCheckoutData(body?.amount);
   }
 
-  // ── Cancel pending event registration ──────────────────────────
+  // ── Cancel pending event checkout ──────────────────────────────
   const cancelRegistrationMatch = endpoint.match(
     /^\/events\/(\d+)\/cancel-registration$/,
   );
   if (cancelRegistrationMatch && method === 'POST') {
-    return eventCancellationData(body?.registration_id);
+    return eventCancellationData(body?.checkout_id);
   }
 
   // ── Verify payment (success page) ──────────────────────────────

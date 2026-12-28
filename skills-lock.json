@@ -1,39 +1,32 @@
 {
-  "version": 1,
   "skills": {
     "stripe-best-practices": {
+      "computedHash": "a02754b00e589c829e0144d3daa539a7e8685a47553ffa3906bd73e5b0eb7dc8",
       "source": "docs.stripe.com",
-      "sourceUrl": "https://docs.stripe.com",
       "sourceType": "well-known",
-      "computedHash": "14efa86bd74a8f8f330535fdf2fddd1def5faa27fe75cbb11d623dd17a507d24",
-      "wellKnownDigest": "sha256:44b81438ad4dfd034b68b2c820b3db6bc9e2fc06565db8e98027d969e25fb401"
+      "sourceUrl": "https://docs.stripe.com",
+      "wellKnownDigest": "sha256:ce7b16155529dd76197221c60928baff2fd1394b75c1b761bcccea7a0c4924e7"
     },
     "stripe-docs": {
+      "computedHash": "e4d4628efd7efb5558971920fcbf94176691fa279990a9a8b0833c12bf54bc0d",
       "source": "docs.stripe.com",
-      "sourceUrl": "https://docs.stripe.com",
       "sourceType": "well-known",
-      "computedHash": "7f8b47057d65cdc55c60ed870bf6ad508907e5d981fca77781b4964de54d985f",
-      "wellKnownDigest": "sha256:a2d407ba808bce05731557fa7b92022376545e363a8958012253a3b82def71a6"
+      "sourceUrl": "https://docs.stripe.com",
+      "wellKnownDigest": "sha256:354fb04e9c979223bfecabc994fff41c8da5b5ea155684f1b4ade3a6fed07bac"
     },
     "stripe-projects": {
+      "computedHash": "37264465bdc541dd18f68cb87c2e4d1f408613df9acc0fff866fbe9f5a3b805f",
       "source": "docs.stripe.com",
-      "sourceUrl": "https://docs.stripe.com",
       "sourceType": "well-known",
-      "computedHash": "d75347f4e465c0e78032f7cb28b7bcd406cde9a34826b780958b059423fba778",
-      "wellKnownDigest": "sha256:1d0e134fc0b0e97e63b6f6078edeb6a6f802744a62485a05bef264fd89df1269"
+      "sourceUrl": "https://docs.stripe.com",
+      "wellKnownDigest": "sha256:269e65b981635012e5219263994974cd71eaf8f82b47ad1bb5e05be20c494f9f"
     },
     "supabase": {
-      "source": "supabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "338d074a99b84c8e0882b623d413c16250279c75d185c5c00770d7c8670c9f4e",
       "skillPath": "skills/supabase/SKILL.md",
-      "computedHash": "583344c20e90f3654dbb0632f088d89fd9f1dde8ac85e8a644dd12eee59b1380"
-    },
-    "upgrade-stripe": {
-      "source": "docs.stripe.com",
-      "sourceUrl": "https://docs.stripe.com",
-      "sourceType": "well-known",
-      "computedHash": "f4aa17ac21714309e3cafa4eb15b032b3d8ff8623c8731944ccbcaf6766fdb49",
-      "wellKnownDigest": "sha256:e90e738392f12ffefce8c18a57af6f4c3337a398baf1cc73900bdcc41a596308"
+      "source": "supabase/agent-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

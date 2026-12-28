@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 
 const ALLOWED_PREFIXES = [
   '/membership/checkout',
+  '/membership/welcome',
   '/payment-success',
   '/donate',
   '/login',
@@ -21,31 +22,46 @@ const ALLOWED_PREFIXES = [
 export const MembershipGate = ({ children }: { children: ReactNode }) => {
   const { user, loading } = useAuth();
   const location = useLocation();
-  const [paid, setPaid] = useState<boolean | null>(null);
+  const pathname = location.pathname;
+  const userId = user?.id;
+  const userRole = user?.role;
+  const [check, setCheck] = useState<{
+    path: string;
+    userId: string;
+    paid: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (!user || user.role === 'admin') {
-      setPaid(null);
-      return;
-    }
+    if (!userId || userRole === 'admin') return;
     let cancelled = false;
     apiRequest('/membership/status', 'GET')
       .then((status) => {
-        if (!cancelled) setPaid(Boolean(status?.paid));
+        if (!cancelled) {
+          setCheck({ path: pathname, userId, paid: Boolean(status?.paid) });
+        }
       })
       .catch(() => {
-        if (!cancelled) setPaid(false);
+        if (!cancelled) {
+          setCheck({ path: pathname, userId, paid: false });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [user?.id, user?.role]);
+  }, [userId, userRole, pathname]);
 
   const isAllowed = ALLOWED_PREFIXES.some((prefix) =>
-    location.pathname.startsWith(prefix),
+    pathname.startsWith(prefix),
   );
+  const isCheckingStatus = Boolean(
+    userId && userRole !== 'admin' && check?.path !== pathname,
+  ) || Boolean(userId && userRole !== 'admin' && check?.userId !== userId);
+  const currentPaid =
+    userId && check?.path === pathname && check?.userId === userId
+      ? check.paid
+      : null;
   const shouldRedirect = Boolean(
-    user && user.role !== 'admin' && paid === false && !isAllowed,
+    userId && userRole !== 'admin' && currentPaid === false && !isAllowed,
   );
 
   useEffect(() => {
@@ -55,8 +71,9 @@ export const MembershipGate = ({ children }: { children: ReactNode }) => {
   }, [shouldRedirect]);
 
   // Show a spinner while the auth session or payment status is resolving.
-  // Admins bypass the payment check entirely (paid stays null for them).
-  if (loading || (user && user.role !== 'admin' && paid === null)) {
+  // Re-check on route changes so an in-page payment unlocks the app
+  // immediately without a full page reload. Admins bypass the check.
+  if (loading || isCheckingStatus) {
     return (
       <div className="min-h-dvh flex items-center justify-center">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />

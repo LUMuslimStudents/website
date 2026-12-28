@@ -2,9 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Check, Loader2, Lock } from "lucide-react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { apiRequest } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import type {
   MembershipPlanId,
@@ -23,7 +21,6 @@ const MembershipPlan = ({ status, loading }: MembershipPlanProps) => {
   const checkoutRequired = Boolean(location.state?.checkoutRequired);
 
   const [plan, setPlan] = useState<MembershipPlanId>("single_term");
-  const [submitting, setSubmitting] = useState(false);
 
   const priceSingle = status?.priceSingleTerm ?? 150;
   const priceTwo = status?.priceTwoTerm ?? 300;
@@ -33,21 +30,12 @@ const MembershipPlan = ({ status, loading }: MembershipPlanProps) => {
   // Unknown status → assume open; the backend still enforces everything.
   const membershipOpen = status ? status.membershipOpen : true;
 
-  const handlePay = async () => {
+  const handlePay = () => {
     if (!user) {
       navigate("/signup", { state: { plan, from: "/membership" } });
       return;
     }
-    setSubmitting(true);
-    try {
-      const { url } = await apiRequest("/membership/checkout", "POST", { plan });
-      window.location.assign(url);
-    } catch (error: any) {
-      toast.error(
-        error?.message || "Could not start the payment. Please try again."
-      );
-      setSubmitting(false);
-    }
+    navigate(`/membership/checkout?plan=${plan}`);
   };
 
   const features = [
@@ -57,7 +45,7 @@ const MembershipPlan = ({ status, loading }: MembershipPlanProps) => {
     "Volunteer and board opportunities",
   ];
 
-  const busy = submitting || authLoading || loading;
+  const busy = authLoading || loading;
 
   return (
     <div className="overflow-hidden rounded-3xl border border-border/70 bg-card/60 shadow-soft backdrop-blur-sm">
@@ -199,11 +187,9 @@ const MembershipPlan = ({ status, loading }: MembershipPlanProps) => {
                   onClick={handlePay}
                   className="h-12 w-full rounded-full px-8 text-base shadow-glow transition-all duration-300 ease-organic hover:-translate-y-0.5 hover:shadow-lift active:scale-[0.98]"
                 >
-                  {submitting
-                    ? "Opening payment page…"
-                    : user
-                      ? `Pay ${plan === "two_term" ? priceTwo : priceSingle} SEK`
-                      : "Become a member"}
+                  {user
+                    ? `Pay ${plan === "two_term" ? priceTwo : priceSingle} SEK`
+                    : "Become a member"}
                 </Button>
               )}
             </div>

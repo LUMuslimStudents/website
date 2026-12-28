@@ -9,9 +9,11 @@ import { AuthProvider } from "@/hooks/useAuth";
 import About from "./pages/About";
 import Index from "./pages/Index";
 import Events from "./pages/Events";
+import EventPayment from "./pages/EventPayment";
 import Membership from "./pages/Membership";
 import PaymentSuccess from "./pages/PaymentSuccess";
 import MembershipCheckout from "./pages/MembershipCheckout";
+import MembershipWelcome from "./pages/MembershipWelcome";
 import NotFound from "./pages/NotFound";
 import Mission from "./pages/Mission";
 import Governance from "./pages/Governance";
@@ -54,10 +56,12 @@ const App = () => (
                 <Routes>
                   <Route path="/" element={<Index />} />
                   <Route path="/events" element={<Events />} />
+                  <Route path="/events/:eventId/payment" element={<EventPayment />} />
                   <Route path="/events/:term/:eventSlug" element={<Events />} />
                   <Route path="/events/:eventSlug" element={<Events />} />
                   <Route path="/membership" element={<Membership />} />
                   <Route path="/membership/checkout" element={<MembershipCheckout />} />
+                  <Route path="/membership/welcome" element={<MembershipWelcome />} />
                   <Route path="/payment-success" element={<PaymentSuccess />} />
                   <Route path="/about" element={<About />} />
                   <Route path="/mission" element={<Mission />} />

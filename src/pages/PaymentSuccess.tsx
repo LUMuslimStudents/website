@@ -9,7 +9,7 @@ import { useNavigate, useLocation } from "react-router-dom";
 import { apiRequest } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
 
-type VerificationState = "loading" | "paid" | "unpaid";
+type VerificationState = "loading" | "paid" | "processing" | "unpaid";
 
 const PaymentSuccess = () => {
   const [state, setState] = useState<VerificationState>("loading");
@@ -37,7 +37,7 @@ const PaymentSuccess = () => {
         const sessionId = searchParams.get("session_id");
 
         if (!sessionId) {
-          if (!cancelled) setState("unpaid");
+          if (!cancelled) setState(sawProcessing ? "processing" : "unpaid");
           return;
         }
 
@@ -55,6 +55,7 @@ const PaymentSuccess = () => {
         if (cancelled) return;
 
         // Server-side verification: never trust the URL alone.
+        let sawProcessing = false;
         for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
           if (cancelled) return;
           if (attempt > 0) {
@@ -68,9 +69,18 @@ const PaymentSuccess = () => {
             );
             if (cancelled) return;
             if (result?.paid) {
-              setKind(result.kind ?? null);
+              const paidKind = result.kind ?? null;
+              if (paidKind === "membership") {
+                navigate("/membership/welcome", { replace: true });
+                return;
+              }
+              setKind(paidKind);
               setState("paid");
               return;
+            }
+            if (result?.status === "processing") {
+              setKind(result.kind ?? null);
+              sawProcessing = true;
             }
           } catch (error) {
             console.error("Payment verification attempt failed:", error);
@@ -88,7 +98,7 @@ const PaymentSuccess = () => {
     return () => {
       cancelled = true;
     };
-  }, [location.search, authLoading, refresh]);
+  }, [location.search, authLoading, refresh, navigate]);
 
   const isEvent = kind === "event";
   const isDonation = kind === "donation";
@@ -104,7 +114,9 @@ const PaymentSuccess = () => {
                 ? "Processing Payment"
                 : state === "paid"
                   ? "Payment Successful!"
-                  : "Payment Verification Failed"}
+                  : state === "processing"
+                    ? "Payment Processing"
+                    : "Payment Verification Failed"}
             </CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col items-center">
@@ -127,6 +139,28 @@ const PaymentSuccess = () => {
                 </p>
                 <Button
                   className="mt-4 w-full"
+                  onClick={() => navigate(isEvent ? "/events" : "/")}
+                >
+                  {isEvent ? "Back to Events" : "Return to Home"}
+                </Button>
+              </div>
+            ) : state === "processing" ? (
+              <div className="flex flex-col items-center space-y-4">
+                <div className="bg-amber-100 rounded-full p-3">
+                  <Loader2 className="h-16 w-16 text-amber-600 animate-spin" />
+                </div>
+                <p className="text-center">
+                  Your payment is being processed. Your {isEvent ? "registration" : isDonation ? "donation" : "membership"} will be confirmed as soon as the payment clears.
+                </p>
+                <Button
+                  className="mt-4 w-full"
+                  onClick={() => window.location.reload()}
+                >
+                  Refresh Status
+                </Button>
+                <Button
+                  variant="outline"
+                  className="w-full"
                   onClick={() => navigate(isEvent ? "/events" : "/")}
                 >
                   {isEvent ? "Back to Events" : "Return to Home"}

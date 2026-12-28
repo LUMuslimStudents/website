@@ -441,127 +441,186 @@ serve(async (req) => {
     // ── Resolve price (server-side, from the event) ────────────────────────
     const quotedPrice = eventPrice(event, paidMembership, is_alumnus);
 
+    if (!Number.isFinite(quotedPrice) || quotedPrice < 0) {
+      return jsonResponse(
+        { error: 'This event is not available for your registration type.' },
+        400,
+      );
+    }
+
     // ── Duplicate registration check ───────────────────────────────────────
-    const { data: existing } = await adminClient
+    // Only a real (non-cancelled) registration blocks a new registration.
+    // Cancelled rows are revived by the commit RPCs if the user signs up again.
+    const { data: existing, error: existingError } = await adminClient
       .from('event_registrations')
-      .select('id, payment_required, transaction:transactions(payment_status)')
+      .select('id, status')
       .eq('event_id', eventId)
       .eq('user_id', user.id)
-      .neq('status', 'cancelled')
       .maybeSingle();
+    if (existingError) throw existingError;
 
-    if (existing) {
-      if (
-        existing.payment_required &&
-        existing.transaction?.payment_status !== 'paid'
-      ) {
-        return jsonResponse(
-          {
-            error:
-              'You already have a pending payment for this event. Complete your payment to finish registering.',
-          },
-          409,
-        );
-      }
+    if (existing && existing.status !== 'cancelled') {
       return jsonResponse(
         { error: 'You are already registered for this event.' },
         409,
       );
     }
 
-    // ── Create registration (server-side) ──────────────────────────────────
-    const registrationId = crypto.randomUUID();
-    const now = new Date().toISOString();
+    // ── Build validated snapshots (stored on staging; committed on payment) ─
+    const profileSnapshot = {
+      first_name,
+      last_name,
+      email,
+      phone_number,
+      gender: genderValue,
+      is_student,
+      university_name,
+      study_program,
+      is_alumnus,
+    };
 
-    const { error: regError } = await adminClient
-      .from('event_registrations')
-      .insert({
-        id: registrationId,
-        event_id: eventId,
-        user_id: user.id,
-        status: 'pending',
-        invitation_snapshot: event.invitation,
-        siblings_snapshot: event.siblings,
-        quoted_price: quotedPrice,
-        payment_required: quotedPrice > 0,
-        submitted_at: now,
-        updated_at: now,
+    const answerSnapshots: Array<{
+      field_id: string;
+      answer_payload: string | string[];
+      field_type: string;
+      question: string;
+    }> = [];
+
+    for (const answer of answersPayload) {
+      const field = fieldById.get(answer.field_id);
+      if (!field) continue;
+
+      const answerPayload: string | string[] =
+        field.field_type === 'checkbox_multi'
+          ? Array.isArray(answer.value)
+            ? answer.value
+                .map((v) => normalizeTrimmed(typeof v === 'string' ? v : ''))
+                .filter(Boolean)
+            : []
+          : normalizeTrimmed(typeof answer.value === 'string' ? answer.value : '');
+
+      const isEmpty = Array.isArray(answerPayload)
+        ? answerPayload.length === 0
+        : !answerPayload;
+      if (isEmpty) continue;
+
+      answerSnapshots.push({
+        field_id: field.id,
+        answer_payload: answerPayload,
+        field_type: field.field_type,
+        question: field.question,
       });
-
-    if (regError) return jsonResponse({ error: regError.message }, 500);
-
-    // Insert profile.
-    const { error: profileError } = await adminClient
-      .from('event_registration_profiles')
-      .insert({
-        registration_id: registrationId,
-        first_name,
-        last_name,
-        email,
-        phone_number,
-        gender: genderValue,
-        is_student,
-        university_name,
-        study_program,
-        is_alumnus,
-      });
-
-    if (profileError) {
-      // Roll back the registration so we don't leave an orphan row.
-      await adminClient
-        .from('event_registrations')
-        .delete()
-        .eq('id', registrationId);
-      return jsonResponse({ error: profileError.message }, 500);
     }
 
-    // Insert answers.
-    const answerRows = answersPayload
-      .map((answer) => {
-        const field = fieldById.get(answer.field_id);
-        if (!field) return null;
-
-        const answerPayload: string | string[] =
-          field.field_type === 'checkbox_multi'
-            ? Array.isArray(answer.value)
-              ? answer.value
-                  .map((v: unknown) =>
-                    normalizeTrimmed(typeof v === 'string' ? v : ''),
-                  )
-                  .filter(Boolean)
-              : []
-            : normalizeTrimmed(typeof answer.value === 'string' ? answer.value : '');
-
-        return {
-          id: crypto.randomUUID(),
-          registration_id: registrationId,
-          field_id: field.id,
-          answer_payload: answerPayload,
-          field_type_snapshot: field.field_type,
-          field_question_snapshot: field.question,
-        };
-      })
-      .filter((row): row is NonNullable<typeof row> => row !== null);
-
-    if (answerRows.length > 0) {
-      const { error: answersError } = await adminClient
-        .from('event_registration_field_answers')
-        .insert(answerRows);
-
-      if (answersError) {
-        await adminClient
-          .from('event_registrations')
-          .delete()
-          .eq('id', registrationId);
-        return jsonResponse({ error: answersError.message }, 500);
+    // ── Free event: commit immediately, atomically ─────────────────────────
+    if (quotedPrice <= 0) {
+      const { data, error } = await adminClient.rpc(
+        'commit_free_event_registration',
+        {
+          p_event_id: eventId,
+          p_user_id: user.id,
+          p_invitation_snapshot: event.invitation,
+          p_siblings_snapshot: event.siblings,
+          p_profile: profileSnapshot,
+          p_answers: answerSnapshots,
+        },
+      );
+      if (error) {
+        console.error('register-event: free commit failed', error);
+        return jsonResponse({ error: 'Could not complete registration.' }, 500);
       }
+
+      const result = (data ?? {}) as { status?: string; registration_id?: string };
+      if (result.status === 'already_registered') {
+        return jsonResponse(
+          { error: 'You are already registered for this event.' },
+          409,
+        );
+      }
+      if (result.status !== 'committed') {
+        console.error('register-event: unexpected free commit result', result);
+        return jsonResponse({ error: 'Could not complete registration.' }, 500);
+      }
+
+      return jsonResponse({
+        message: 'Registration submitted successfully',
+        registered: true,
+        payment_required: false,
+        registration_id: result.registration_id,
+      });
+    }
+
+    // ── Paid event: stage the validated data. No registration row exists yet;
+    // it is created atomically by commit_paid_event_checkout() only after the
+    // payment is verified (webhook / verify-payment).
+    const { data: existingCheckout, error: checkoutError } = await adminClient
+      .from('pending_event_checkouts')
+      .select('id, status')
+      .eq('user_id', user.id)
+      .eq('event_id', eventId)
+      .in('status', ['open', 'processing'])
+      .maybeSingle();
+    if (checkoutError) throw checkoutError;
+
+    if (existingCheckout?.status === 'processing') {
+      return jsonResponse(
+        { error: 'Your payment is being processed. Please wait a moment.' },
+        409,
+      );
+    }
+
+    if (existingCheckout) {
+      const { error: updateError } = await adminClient
+        .from('pending_event_checkouts')
+        .update({
+          quoted_price: quotedPrice,
+          payment_required: true,
+          invitation_snapshot: event.invitation,
+          siblings_snapshot: event.siblings,
+          profile: profileSnapshot,
+          answers: answerSnapshots,
+        })
+        .eq('id', existingCheckout.id);
+      if (updateError) throw updateError;
+
+      return jsonResponse({
+        payment_required: true,
+        checkout_id: existingCheckout.id,
+        quoted_price: quotedPrice,
+      });
+    }
+
+    const checkoutId = crypto.randomUUID();
+    const { error: insertError } = await adminClient
+      .from('pending_event_checkouts')
+      .insert({
+        id: checkoutId,
+        user_id: user.id,
+        event_id: eventId,
+        status: 'open',
+        quoted_price: quotedPrice,
+        payment_required: true,
+        invitation_snapshot: event.invitation,
+        siblings_snapshot: event.siblings,
+        profile: profileSnapshot,
+        answers: answerSnapshots,
+        expires_at: new Date(Date.now() + 25 * 60 * 60 * 1000).toISOString(),
+      });
+
+    if (insertError) {
+      if (insertError.code === '23505') {
+        return jsonResponse(
+          { error: 'A checkout for this event is already in progress. Please refresh and try again.' },
+          409,
+        );
+      }
+      throw insertError;
     }
 
     return jsonResponse({
-      message: 'Registration submitted successfully',
-      registration_id: registrationId,
-      status: 'pending',
-      payment_required: quotedPrice > 0,
+      payment_required: true,
+      checkout_id: checkoutId,
+      quoted_price: quotedPrice,
     });
   } catch (error) {
     console.error('register-event error:', error);

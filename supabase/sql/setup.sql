@@ -109,6 +109,65 @@ CREATE INDEX IF NOT EXISTS idx_transactions_user
 CREATE INDEX IF NOT EXISTS idx_transactions_source_term
     ON public.transactions (source, term);
 
+-- pending_event_checkouts — disposable staging for paid event checkouts.
+-- No event_registrations row exists until payment is verified; the commit RPCs
+-- (see embedded_checkout_schema.sql) create the real rows atomically.
+CREATE TABLE IF NOT EXISTS public.pending_event_checkouts (
+    id                  UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id             UUID         NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    event_id            INT          NOT NULL REFERENCES public.events_info(id) ON DELETE CASCADE,
+    status              TEXT         NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'processing')),
+    quoted_price        INT          NOT NULL CHECK (quoted_price > 0),
+    payment_required    BOOLEAN      NOT NULL DEFAULT true,
+    invitation_snapshot "Invitation" NOT NULL,
+    siblings_snapshot   "Siblings"   NOT NULL,
+    profile             JSONB        NOT NULL,
+    answers             JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    stripe_session_id   TEXT         UNIQUE,
+    expires_at          TIMESTAMPTZ  NOT NULL,
+    created_at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_event_checkout
+    ON public.pending_event_checkouts (user_id, event_id)
+    WHERE status IN ('open', 'processing');
+CREATE INDEX IF NOT EXISTS idx_pending_event_checkouts_expires
+    ON public.pending_event_checkouts (expires_at);
+CREATE INDEX IF NOT EXISTS idx_pending_event_checkouts_event
+    ON public.pending_event_checkouts (event_id);
+
+-- pending_membership_checkouts — disposable staging for paid membership
+-- checkouts. No transactions/membership_payments row exists until payment is
+-- verified; the commit RPC creates them atomically.
+CREATE TABLE IF NOT EXISTS public.pending_membership_checkouts (
+    id                UUID             PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id           UUID             NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    term              VARCHAR(4)       NOT NULL,
+    plan              "MembershipPlan" NOT NULL,
+    amount            INT              NOT NULL CHECK (amount > 0),
+    status            TEXT             NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'processing')),
+    stripe_session_id TEXT             UNIQUE,
+    expires_at        TIMESTAMPTZ      NOT NULL,
+    created_at        TIMESTAMPTZ      NOT NULL DEFAULT now(),
+    updated_at        TIMESTAMPTZ      NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_membership_checkout
+    ON public.pending_membership_checkouts (user_id)
+    WHERE status IN ('open', 'processing');
+CREATE INDEX IF NOT EXISTS idx_pending_membership_checkouts_expires
+    ON public.pending_membership_checkouts (expires_at);
+
+-- payment_rate_limits — lightweight throttle for session creation
+CREATE TABLE IF NOT EXISTS public.payment_rate_limits (
+    scope             TEXT        NOT NULL,
+    key               TEXT        NOT NULL,
+    window_started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    count             INT         NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, key)
+);
+
 -- event_registrations
 CREATE TABLE IF NOT EXISTS public.event_registrations (
     id                  UUID                      PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -241,8 +300,22 @@ ALTER TABLE public.event_registration_field_answers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.admin_options ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.membership_payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pending_event_checkouts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.pending_membership_checkouts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payment_rate_limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.social_stats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stat_totals ENABLE ROW LEVEL SECURITY;
+
+-- Staging writes + rate-limit table are service-role only. Owners may read
+-- their own pending checkout so the UI can offer "Complete payment".
+REVOKE ALL ON TABLE public.pending_event_checkouts FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.pending_event_checkouts TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pending_event_checkouts TO service_role;
+REVOKE ALL ON TABLE public.pending_membership_checkouts FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.pending_membership_checkouts TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.pending_membership_checkouts TO service_role;
+REVOKE ALL ON TABLE public.payment_rate_limits FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.payment_rate_limits TO service_role;
 
 -- ── RLS Policies ────────────────────────────────────────────────────────────
 -- See also: supabase/sql/rls_policies.sql for the canonical policy definitions.
@@ -293,17 +366,43 @@ CREATE POLICY "events_admin_write" ON public.events_info
     FOR ALL
     USING (public.is_admin());
 
--- event_registrations: authenticated users can read/write own
+-- event_registrations: users can READ their own rows; writes are server-side
+-- (register-event edge function + commit RPCs; see embedded_checkout_schema.sql).
 DROP POLICY IF EXISTS "registrations_own" ON public.event_registrations;
 CREATE POLICY "registrations_own" ON public.event_registrations
-    FOR ALL
-    USING (auth.uid() = user_id)
-    WITH CHECK (auth.uid() = user_id);
+    FOR SELECT
+    USING (auth.uid() = user_id);
 
 DROP POLICY IF EXISTS "registrations_admin_read" ON public.event_registrations;
 CREATE POLICY "registrations_admin_read" ON public.event_registrations
     FOR SELECT
     USING (public.is_admin());
+
+DROP POLICY IF EXISTS "registrations_admin_write" ON public.event_registrations;
+CREATE POLICY "registrations_admin_write" ON public.event_registrations
+    FOR UPDATE
+    USING (public.is_admin())
+    WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "registrations_admin_delete" ON public.event_registrations;
+CREATE POLICY "registrations_admin_delete" ON public.event_registrations
+    FOR DELETE
+    USING (public.is_admin());
+
+-- pending_event_checkouts: owners can read their own pending checkout row
+DROP POLICY IF EXISTS "pending_event_checkouts_read_own" ON public.pending_event_checkouts;
+CREATE POLICY "pending_event_checkouts_read_own" ON public.pending_event_checkouts
+    FOR SELECT
+    USING (auth.uid() = user_id);
+
+-- pending_membership_checkouts: owners can read their own pending checkout row
+DROP POLICY IF EXISTS "pending_membership_checkouts_read_own" ON public.pending_membership_checkouts;
+CREATE POLICY "pending_membership_checkouts_read_own" ON public.pending_membership_checkouts
+    FOR SELECT
+    USING (auth.uid() = user_id);
+
+-- NOTE: after running this file, also run supabase/sql/rls_policies.sql,
+-- supabase/sql/embedded_checkout_schema.sql and supabase/sql/embedded_checkout_cron.sql.
 
 -- admin_options: anyone can read
 DROP POLICY IF EXISTS "admin_options_read" ON public.admin_options;

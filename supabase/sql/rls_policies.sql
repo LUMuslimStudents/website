@@ -98,27 +98,64 @@ CREATE POLICY "events_admin_write" ON public.events_info
     USING (public.is_admin());
 
 -- ── public.event_registrations ──────────────────────────────────────────────
+-- Commit-on-payment: clients may READ their own rows only. All registration
+-- writes happen server-side (register-event edge function + commit RPCs).
+-- Admins keep the dashboard's status (UPDATE) + DELETE controls.
 
 DROP POLICY IF EXISTS "registrations_own" ON public.event_registrations;
 CREATE POLICY "registrations_own" ON public.event_registrations
-    FOR ALL
-    USING (auth.uid() = user_id)
-    WITH CHECK (auth.uid() = user_id);
+    FOR SELECT
+    USING (auth.uid() = user_id);
+
+-- Retire legacy client insert paths (replaced by the register-event function).
+DROP POLICY IF EXISTS "registrations_insert_guest" ON public.event_registrations;
+DROP POLICY IF EXISTS "users_read_own_registrations" ON public.event_registrations;
 
 DROP POLICY IF EXISTS "registrations_admin_read" ON public.event_registrations;
 CREATE POLICY "registrations_admin_read" ON public.event_registrations
     FOR SELECT
     USING (public.is_admin());
 
+DROP POLICY IF EXISTS "registrations_admin_write" ON public.event_registrations;
+CREATE POLICY "registrations_admin_write" ON public.event_registrations
+    FOR UPDATE
+    USING (public.is_admin())
+    WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "registrations_admin_delete" ON public.event_registrations;
+CREATE POLICY "registrations_admin_delete" ON public.event_registrations
+    FOR DELETE
+    USING (public.is_admin());
+
+-- ── public.pending_event_checkouts ──────────────────────────────────────────
+-- Owners may READ their own staged checkout (for the "Complete payment"
+-- resume UI). All writes remain service-role only.
+
+DROP POLICY IF EXISTS "pending_event_checkouts_read_own" ON public.pending_event_checkouts;
+CREATE POLICY "pending_event_checkouts_read_own" ON public.pending_event_checkouts
+    FOR SELECT
+    USING (auth.uid() = user_id);
+
+-- ── public.pending_membership_checkouts ─────────────────────────────────────
+-- Owners may READ their own staged membership checkout (to resume payment).
+-- All writes remain service-role only.
+
+DROP POLICY IF EXISTS "pending_membership_checkouts_read_own" ON public.pending_membership_checkouts;
+CREATE POLICY "pending_membership_checkouts_read_own" ON public.pending_membership_checkouts
+    FOR SELECT
+    USING (auth.uid() = user_id);
+
 -- ── public.event_registration_profiles ──────────────────────────────────────
 
 DROP POLICY IF EXISTS "reg_profiles_own" ON public.event_registration_profiles;
 CREATE POLICY "reg_profiles_own" ON public.event_registration_profiles
-    FOR ALL
+    FOR SELECT
     USING (EXISTS (
         SELECT 1 FROM public.event_registrations r
         WHERE r.id = registration_id AND r.user_id = auth.uid()
     ));
+
+DROP POLICY IF EXISTS "reg_profiles_insert_guest" ON public.event_registration_profiles;
 
 DROP POLICY IF EXISTS "reg_profiles_admin_read" ON public.event_registration_profiles;
 CREATE POLICY "reg_profiles_admin_read" ON public.event_registration_profiles
@@ -140,11 +177,13 @@ CREATE POLICY "form_fields_admin_write" ON public.event_form_fields
 
 DROP POLICY IF EXISTS "field_answers_own" ON public.event_registration_field_answers;
 CREATE POLICY "field_answers_own" ON public.event_registration_field_answers
-    FOR ALL
+    FOR SELECT
     USING (EXISTS (
         SELECT 1 FROM public.event_registrations r
         WHERE r.id = registration_id AND r.user_id = auth.uid()
     ));
+
+DROP POLICY IF EXISTS "field_answers_insert_guest" ON public.event_registration_field_answers;
 
 DROP POLICY IF EXISTS "field_answers_admin_read" ON public.event_registration_field_answers;
 CREATE POLICY "field_answers_admin_read" ON public.event_registration_field_answers
@@ -203,12 +242,11 @@ CREATE POLICY "membership_payments_admin_read" ON public.membership_payments
     FOR SELECT
     USING (public.is_admin());
 
+-- Writes are service-role only (create-checkout, payment-webhook, verify-payment).
 DROP POLICY IF EXISTS "membership_payments_admin_write" ON public.membership_payments;
-CREATE POLICY "membership_payments_admin_write" ON public.membership_payments
-    FOR ALL
-    USING (public.is_admin());
 
 -- ── public.transactions ──────────────────────────────────────────────────
+-- Ledger is read-only for clients (own + admin). Writes: service role only.
 
 DROP POLICY IF EXISTS "transactions_own_read" ON public.transactions;
 CREATE POLICY "transactions_own_read" ON public.transactions
@@ -221,15 +259,13 @@ CREATE POLICY "transactions_admin_read" ON public.transactions
     USING (public.is_admin());
 
 DROP POLICY IF EXISTS "transactions_admin_write" ON public.transactions;
-CREATE POLICY "transactions_admin_write" ON public.transactions
-    FOR ALL
-    USING (public.is_admin());
 
--- ── Trigger: payment fields on event_registrations are webhook/admin only ───
--- Users may update their own registration row (RLS "registrations_own"), but
--- they must never flip transaction_id, quoted_price, or payment_required.
--- Service-role (webhook) bypasses RLS but triggers still fire, so service_role
--- and admins (manual cash payments) are allowed here.
+-- ── Trigger: payment fields on event_registrations are server/admin only ────
+-- Clients can no longer write registrations at all; this trigger is defense in
+-- depth so an admin (or a future policy) can't accidentally flip
+-- transaction_id, quoted_price, or payment_required. Service-role (webhook +
+-- commit RPC) bypasses RLS but triggers still fire, so service_role and admins
+-- (manual cash payments) are allowed here.
 
 DROP TRIGGER IF EXISTS prevent_payment_field_edits ON public.event_registrations;
 DROP TRIGGER IF EXISTS prevent_payment_field_inserts ON public.event_registrations;

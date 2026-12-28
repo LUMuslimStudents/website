@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { apiRequest } from "@/lib/api";
@@ -62,7 +63,6 @@ export type EventRegistrationFooterState = {
   isAlreadyRegistered: boolean;
   isPendingPayment: boolean;
   isSubmittingRegistration: boolean;
-  isResumingPayment: boolean;
   isFormReady: boolean;
   displayPrice: number;
   displayPriceTier: "member" | "nonmember" | "alumnus";
@@ -81,7 +81,7 @@ type EventRegistrationFormProps = {
     form_fields?: EventFormField[];
     is_registered?: boolean;
     is_pending_payment?: boolean;
-    pending_registration_id?: string | null;
+    pending_checkout_id?: string | null;
   };
   isRegistrationClosed: boolean;
   isSignedIn: boolean;
@@ -262,10 +262,11 @@ export const EventRegistrationForm = ({
   onFooterStateChange,
   onFooterSubmitChange,
 }: EventRegistrationFormProps) => {
+  const navigate = useNavigate();
   const [isSubmittingRegistration, setIsSubmittingRegistration] = useState(false);
   const [isAlreadyRegistered, setIsAlreadyRegistered] = useState(Boolean(event.is_registered));
   const [isPendingPayment, setIsPendingPayment] = useState(Boolean(event.is_pending_payment));
-  const [isResumingPayment, setIsResumingPayment] = useState(false);
+  const [pendingCheckoutId, setPendingCheckoutId] = useState<string | null>(event.pending_checkout_id ?? null);
   const [isCancellingRegistration, setIsCancellingRegistration] = useState(false);
   const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
   const [registrationProfile, setRegistrationProfile] = useState<RegistrationProfile>({
@@ -287,6 +288,7 @@ export const EventRegistrationForm = ({
   useEffect(() => {
     setIsAlreadyRegistered(Boolean(event.is_registered));
     setIsPendingPayment(Boolean(event.is_pending_payment));
+    setPendingCheckoutId(event.pending_checkout_id ?? null);
     setRegistrationProfile({
       first_name: user?.first_name || "",
       last_name: user?.last_name || "",
@@ -302,7 +304,7 @@ export const EventRegistrationForm = ({
     setTermsDialogOpen(false);
     setGdprAccepted(false);
     setRefundAccepted(false);
-  }, [event.id, event.is_registered, event.is_pending_payment, user]);
+  }, [event.id, event.is_registered, event.is_pending_payment, event.pending_checkout_id, user]);
 
   const invitationType = getInvitationType(event.invitation);
   const refundCutoffAt = getRefundCutoffAt(event.date, event.start_time);
@@ -337,52 +339,36 @@ export const EventRegistrationForm = ({
     });
   };
 
-  // Resume an abandoned payment: re-creates a Stripe Checkout Session for the
-  // existing draft row and redirects. Kept in sync with Events.tsx's
-  // resumeEventPayment (same endpoint, same draft row reuse).
-  const resumePayment = async () => {
-    const registrationId = event.pending_registration_id;
-    if (!registrationId || isResumingPayment) {
+  // Resume an abandoned paid checkout: the staged details live in
+  // pending_event_checkouts (no registration row yet), so just reopen the
+  // payment page. create-checkout reuses the open Stripe session or issues a
+  // fresh one if the previous session expired.
+  const openPendingPayment = () => {
+    const checkoutId = pendingCheckoutId ?? event.pending_checkout_id;
+    if (!checkoutId) {
+      toast.error("Could not find your pending payment. Please refresh the page and try again.");
       return;
     }
-    setIsResumingPayment(true);
-    try {
-      const { url } = await apiRequest(`/events/${event.id}/checkout`, "POST", {
-        registration_id: registrationId,
-      });
-      window.location.assign(url);
-    } catch (error: any) {
-      // Already paid (webhook lag reconciled server-side) — flip to registered.
-      if (error?.message === "Registration is already paid") {
-        setIsPendingPayment(false);
-        setIsAlreadyRegistered(true);
-        onRegistered(event.id, false);
-        toast.success("Payment confirmed — you're registered!");
-        setIsResumingPayment(false);
-        return;
-      }
-      toast.error(error?.message || "Could not open the payment page. Please try again.");
-      setIsResumingPayment(false);
-    }
+    navigate(`/events/${event.id}/payment?checkout_id=${encodeURIComponent(checkoutId)}`);
   };
 
-  // Cancel a pending (unpaid) registration: expires the Stripe session and
-  // deletes the draft row server-side (profile + answers cascade). Triggered
-  // from the native confirmation dialog.
+  // Cancel a pending checkout: expires the Stripe session and deletes the
+  // staging row server-side (no registration/txn row exists to clean up).
   const cancelRegistration = async () => {
-    const registrationId = event.pending_registration_id;
-    if (!registrationId || isCancellingRegistration || isResumingPayment) {
+    const checkoutId = pendingCheckoutId ?? event.pending_checkout_id;
+    if (!checkoutId || isCancellingRegistration) {
       return;
     }
 
     setIsCancellingRegistration(true);
     try {
       await apiRequest(`/events/${event.id}/cancel-registration`, "POST", {
-        registration_id: registrationId,
+        checkout_id: checkoutId,
       });
       toast.success("Registration cancelled.");
       setCancelDialogOpen(false);
       setIsPendingPayment(false);
+      setPendingCheckoutId(null);
       onCancelled?.(event.id);
     } catch (error: any) {
       toast.error(error?.message || "Could not cancel the registration. Please try again.");
@@ -509,32 +495,23 @@ export const EventRegistrationForm = ({
         answers,
       });
 
-      toast.success("Registration submitted successfully");
       setTermsDialogOpen(false);
-      if (!registration?.payment_required) {
-        setIsAlreadyRegistered(true);
-      }
-      onRegistered(
-        event.id,
-        Boolean(registration?.payment_required),
-        registration?.registration_id ?? undefined,
-      );
 
-      // Paid event → redirect to Stripe-hosted Checkout.
-      if (registration?.payment_required && registration?.registration_id) {
-        try {
-          const { url } = await apiRequest(`/events/${event.id}/checkout`, "POST", {
-            registration_id: registration.registration_id,
-          });
-          window.location.assign(url);
-          return;
-        } catch (checkoutError: any) {
-          toast.error(
-            checkoutError?.message ||
-              'Registration saved, but the payment page could not be opened. Please try again.',
-          );
-        }
+      if (registration?.payment_required && registration?.checkout_id) {
+        // No registration row exists yet — it is committed once payment is verified.
+        navigate(
+          `/events/${event.id}/payment?checkout_id=${encodeURIComponent(registration.checkout_id)}`,
+        );
+        return;
       }
+
+      if (registration?.payment_required) {
+        throw new Error("Could not start the payment. Please try again.");
+      }
+
+      toast.success("Registration submitted successfully");
+      setIsAlreadyRegistered(true);
+      onRegistered(event.id, false, registration?.registration_id ?? undefined);
     } catch (error: any) {
       toast.error(error.message || "Failed to submit registration");
     } finally {
@@ -555,7 +532,7 @@ export const EventRegistrationForm = ({
     }
 
     if (isPendingPayment) {
-      onFooterSubmitChange(() => resumePayment());
+      onFooterSubmitChange(() => openPendingPayment());
       return;
     }
 
@@ -566,7 +543,17 @@ export const EventRegistrationForm = ({
 
     onFooterSubmitChange(() => handleSubmitRegistration());
     return () => onFooterSubmitChange(null);
-  }, [onFooterSubmitChange, handleSubmitRegistration, resumePayment, isAlreadyRegistered, isPendingPayment, isRegistrationClosed]);
+  }, [
+    onFooterSubmitChange,
+    handleSubmitRegistration,
+    isAlreadyRegistered,
+    isRegistrationClosed,
+    isPendingPayment,
+    pendingCheckoutId,
+    event.id,
+    event.pending_checkout_id,
+    navigate,
+  ]);
 
   useEffect(() => {
     if (!onFooterStateChange) {
@@ -577,7 +564,6 @@ export const EventRegistrationForm = ({
       isAlreadyRegistered,
       isPendingPayment,
       isSubmittingRegistration,
-      isResumingPayment,
       isFormReady: isPendingPayment ? true : isFormReadyForSubmission(),
       displayPrice,
       displayPriceTier,
@@ -588,7 +574,6 @@ export const EventRegistrationForm = ({
     isAlreadyRegistered,
     isPendingPayment,
     isSubmittingRegistration,
-    isResumingPayment,
     displayPrice,
     displayPriceTier,
     onFooterStateChange,
@@ -681,7 +666,22 @@ export const EventRegistrationForm = ({
       <div className="expanded-form-placeholder mt-8 rounded-lg border border-border p-4 md:p-6 space-y-4">
         <h3 className="text-xl font-semibold">Event Registration</h3>
 
-        {isPendingPayment ? (
+        {isAlreadyRegistered ? (
+          <div className="space-y-3 rounded-lg border border-green-500/20 bg-green-50/80 p-4 text-sm md:text-base text-green-950 dark:border-green-500/30 dark:bg-green-950/20 dark:text-green-100">
+            <p className="inline-flex items-center gap-2 font-medium">
+              <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
+              <strong>You are already registered, see you soon at the event!</strong>
+            </p>
+            <p>
+              If you want to cancel your registration, please contact our treasurer at
+              &nbsp; <a href="mailto:muslimskastudenterlu@gmail.com" className="text-muted-foreground hover:text-primary transition-colors">muslimskastudenterlu@gmail.com</a>,
+              or via Whatsapp to <a href="https://wa.me/46735306506" className="text-muted-foreground hover:text-primary transition-colors">+46735306506</a>.
+            </p>
+            <p>
+              <strong>Remember:</strong> No refunds if cancelled within <strong>48 hours</strong> of event start!
+            </p>
+          </div>
+        ) : isPendingPayment ? (
           <div className="space-y-3 rounded-lg border border-amber-500/20 bg-amber-50/80 p-4 text-sm md:text-base text-amber-950 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-100">
             <p className="inline-flex items-center gap-2 font-medium">
               <CreditCard className="h-4 w-4 text-amber-600 dark:text-amber-400" />
@@ -693,11 +693,11 @@ export const EventRegistrationForm = ({
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                onClick={resumePayment}
-                disabled={isResumingPayment || isCancellingRegistration}
+                onClick={openPendingPayment}
+                disabled={isCancellingRegistration}
                 className="border-amber-500 bg-amber-500 text-white hover:bg-amber-600"
               >
-                {isResumingPayment ? "Opening payment…" : "Complete payment"}
+                Complete payment
               </Button>
               <AlertDialog
                 open={cancelDialogOpen}
@@ -711,7 +711,7 @@ export const EventRegistrationForm = ({
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={isCancellingRegistration || isResumingPayment}
+                    disabled={isCancellingRegistration}
                     className="border-red-600/50 text-red-600 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/30 dark:hover:text-accent-foreground"
                   >
                     Cancel registration
@@ -721,8 +721,8 @@ export const EventRegistrationForm = ({
                   <AlertDialogHeader>
                     <AlertDialogTitle>Cancel registration?</AlertDialogTitle>
                     <AlertDialogDescription>
-                      Your pending payment will be cancelled and all your
-                      registration data will be removed.
+                      Your pending payment will be cancelled and your saved
+                      registration details will be removed.
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
@@ -743,21 +743,6 @@ export const EventRegistrationForm = ({
                 </AlertDialogContent>
               </AlertDialog>
             </div>
-          </div>
-        ) : isAlreadyRegistered ? (
-          <div className="space-y-3 rounded-lg border border-green-500/20 bg-green-50/80 p-4 text-sm md:text-base text-green-950 dark:border-green-500/30 dark:bg-green-950/20 dark:text-green-100">
-            <p className="inline-flex items-center gap-2 font-medium">
-              <CheckCircle2 className="h-4 w-4 text-green-600 dark:text-green-400" />
-              <strong>You are already registered, see you soon at the event!</strong>
-            </p>
-            <p>
-              If you want to cancel your registration, please contact our treasurer at
-              &nbsp; <a href="mailto:muslimskastudenterlu@gmail.com" className="text-muted-foreground hover:text-primary transition-colors">muslimskastudenterlu@gmail.com</a>,
-              or via Whatsapp to <a href="https://wa.me/46735306506" className="text-muted-foreground hover:text-primary transition-colors">+46735306506</a>.
-            </p>
-            <p>
-              <strong>Remember:</strong> No refunds if cancelled within <strong>48 hours</strong> of event start!
-            </p>
           </div>
         ) : isRegistrationClosed ? (
           <div className="space-y-3 rounded-lg border border-amber-500/20 bg-amber-50/80 p-4 text-sm md:text-base text-amber-950 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-100">

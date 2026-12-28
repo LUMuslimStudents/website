@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.5"
+    PostgrestVersion: "17.2"
   }
   graphql_public: {
     Tables: {
@@ -47,6 +47,7 @@ export type Database = {
           price_single_term: number
           term: string
         }
+        ComputedFields: never
         Insert: {
           is_current?: boolean
           membership_open?: boolean
@@ -76,6 +77,7 @@ export type Database = {
           sort_order: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           event_id: number
@@ -112,7 +114,7 @@ export type Database = {
       }
       event_registration_field_answers: {
         Row: {
-          answer_payload: Json
+          answer_payload: NonNullable<Json>
           created_at: string
           field_id: string
           field_question_snapshot: string
@@ -120,8 +122,9 @@ export type Database = {
           id: string
           registration_id: string
         }
+        ComputedFields: never
         Insert: {
-          answer_payload: Json
+          answer_payload: NonNullable<Json>
           created_at?: string
           field_id: string
           field_question_snapshot: string
@@ -130,7 +133,7 @@ export type Database = {
           registration_id: string
         }
         Update: {
-          answer_payload?: Json
+          answer_payload?: NonNullable<Json>
           created_at?: string
           field_id?: string
           field_question_snapshot?: string
@@ -168,6 +171,7 @@ export type Database = {
           study_program: string | null
           university_name: string
         }
+        ComputedFields: never
         Insert: {
           email: string
           first_name: string
@@ -216,6 +220,7 @@ export type Database = {
           updated_at: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           event_id: number
           id: string
@@ -279,6 +284,7 @@ export type Database = {
           term: string
           title: string
         }
+        ComputedFields: never
         Insert: {
           address: string
           date: string
@@ -328,6 +334,7 @@ export type Database = {
           transaction_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -361,6 +368,128 @@ export type Database = {
           },
         ]
       }
+      pending_membership_checkouts: {
+        Row: {
+          amount: number
+          created_at: string
+          expires_at: string
+          id: string
+          plan: Database["public"]["Enums"]["MembershipPlan"]
+          status: string
+          stripe_session_id: string | null
+          term: string
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount: number
+          created_at?: string
+          expires_at: string
+          id?: string
+          plan: Database["public"]["Enums"]["MembershipPlan"]
+          status?: string
+          stripe_session_id?: string | null
+          term: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          expires_at?: string
+          id?: string
+          plan?: Database["public"]["Enums"]["MembershipPlan"]
+          status?: string
+          stripe_session_id?: string | null
+          term?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      payment_rate_limits: {
+        Row: {
+          count: number
+          key: string
+          scope: string
+          window_started_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          count?: number
+          key: string
+          scope: string
+          window_started_at?: string
+        }
+        Update: {
+          count?: number
+          key?: string
+          scope?: string
+          window_started_at?: string
+        }
+        Relationships: []
+      }
+      pending_event_checkouts: {
+        Row: {
+          answers: NonNullable<Json>
+          created_at: string
+          event_id: number
+          expires_at: string
+          id: string
+          invitation_snapshot: Database["public"]["Enums"]["Invitation"]
+          payment_required: boolean
+          profile: NonNullable<Json>
+          quoted_price: number
+          siblings_snapshot: Database["public"]["Enums"]["Siblings"]
+          status: string
+          stripe_session_id: string | null
+          updated_at: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          answers?: NonNullable<Json>
+          created_at?: string
+          event_id: number
+          expires_at: string
+          id?: string
+          invitation_snapshot: Database["public"]["Enums"]["Invitation"]
+          payment_required?: boolean
+          profile: NonNullable<Json>
+          quoted_price: number
+          siblings_snapshot: Database["public"]["Enums"]["Siblings"]
+          status?: string
+          stripe_session_id?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          answers?: NonNullable<Json>
+          created_at?: string
+          event_id?: number
+          expires_at?: string
+          id?: string
+          invitation_snapshot?: Database["public"]["Enums"]["Invitation"]
+          payment_required?: boolean
+          profile?: NonNullable<Json>
+          quoted_price?: number
+          siblings_snapshot?: Database["public"]["Enums"]["Siblings"]
+          status?: string
+          stripe_session_id?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "pending_event_checkouts_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: false
+            referencedRelation: "events_info"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       social_stats: {
         Row: {
           follower_count: number
@@ -368,6 +497,7 @@ export type Database = {
           platform: string
           synced_at: string
         }
+        ComputedFields: never
         Insert: {
           follower_count: number
           handle?: string | null
@@ -389,6 +519,7 @@ export type Database = {
           metric: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           base_value?: number
           lifetime_count?: number
@@ -416,6 +547,7 @@ export type Database = {
           term: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           amount: number
           created_at?: string
@@ -454,6 +586,7 @@ export type Database = {
           study_program: string
           term: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           first_name: string
@@ -485,12 +618,63 @@ export type Database = {
           metric: string | null
           value: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
     Functions: {
-      is_admin: { Args: never; Returns: boolean }
-      refresh_stat_totals: { Args: never; Returns: undefined }
+      cleanup_ephemeral_payment_rows: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      commit_free_event_registration: {
+        Args: {
+          p_answers?: Json
+          p_event_id: number
+          p_invitation_snapshot: Database["public"]["Enums"]["Invitation"]
+          p_profile: Json
+          p_siblings_snapshot: Database["public"]["Enums"]["Siblings"]
+          p_user_id: string
+        }
+        Returns: Json
+      }
+      commit_paid_membership_checkout: {
+        Args: {
+          p_amount_total: number
+          p_checkout_id: string | null
+          p_currency: string
+          p_paid_at: string
+          p_plan: Database["public"]["Enums"]["MembershipPlan"] | null
+          p_stripe_session_id: string
+          p_term: string | null
+          p_user_id: string | null
+        }
+        Returns: Json
+      }
+      commit_paid_event_checkout: {
+        Args: {
+          p_amount_total: number
+          p_checkout_id: string
+          p_currency: string
+          p_paid_at?: string
+          p_stripe_session_id: string
+        }
+        Returns: Json
+      }
+      consume_payment_rate_limit: {
+        Args: {
+          p_key: string
+          p_limit: number
+          p_scope: string
+          p_window_seconds: number
+        }
+        Returns: boolean
+      }
+      is_admin: { Args: Record<PropertyKey, never>; Returns: boolean }
+      refresh_stat_totals: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
     }
     Enums: {
       EventFormFieldType: "short_text" | "checkbox_multi" | "radio_single"
